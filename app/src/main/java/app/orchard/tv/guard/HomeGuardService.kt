@@ -1187,6 +1187,7 @@ class HomeGuardService : AccessibilityService() {
         // Home left: Xiaomi MiTV-MTEQ0 (Android 10) going to standby starts PatchWall over Aerial
         // and stops Aerial 2 s later, and at wake PatchWall stayed (issue #1047, the reporter's log).
         if (revived && !diedInFront && !GuardSetup.wasHomeInFront(this) && !GuardSetup.stockHomeSinceHomeLeft(this) &&
+            !GuardSetup.steppedOutFromHome(this) &&
             frontByUsage() == null && !nothingInFrontByUsage() &&
             SystemClock.elapsedRealtime() >= BOOT_WINDOW_MS && !fastBootTakeOver
         ) {
@@ -1279,14 +1280,24 @@ class HomeGuardService : AccessibilityService() {
      * the guard answered with Aerial's Home, so the app stayed shut (2026-11-08, on the owner's TV).
      * Only an open this recent, which nothing but a wake or a boot makes.
      */
-    private fun bootTargetCovered(): Boolean =
-        hasBootSource() &&
-            SystemClock.uptimeMillis() - homePressedAt >= HOME_LEFT_MS &&
-            !BootOpen.homeKeyWithin(this, HOME_LEFT_MS) &&
-            BootOpen.openedWithin(
-                this,
-                if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) BOOT_TARGET_COVER_MS else WAKE_TARGET_COVER_MS,
-            )
+    private fun bootTargetCovered(): Boolean {
+        if (!hasBootSource() || SystemClock.uptimeMillis() - homePressedAt < HOME_LEFT_MS || BootOpen.homeKeyWithin(this, HOME_LEFT_MS)) return false
+        if (!BootOpen.openedWithin(this, if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) BOOT_TARGET_COVER_MS else WAKE_TARGET_COVER_MS)) return false
+        val (openedAt, reopen) = BootOpen.lastOpen(this) ?: return false
+        // Once per open, and not after a key: the firmware's cover comes on its own, while a viewer
+        // who pressed Back in the target left it. Coocaa 8A001_J3 (Android 9, issue #1855): Back
+        // from 凤凰秀 uncovered the stock launcher and the guard opened 凤凰秀 again, round and round.
+        // Up to Android 11 the filter sees every key; later the once-only rule is what stops it.
+        if (reopen) {
+            DiagLog.i("guard: stock launcher after what the TV starts on was opened again already; not again")
+            return false
+        }
+        if (keyAtElapsed > openedAt) {
+            DiagLog.i("guard: stock launcher after a key in what the TV starts on; the viewer left it")
+            return false
+        }
+        return true
+    }
 
     /**
      * A preinstalled app the firmware starts by itself after a boot, over Aerial: 蓝光影院 on Haier
@@ -1298,6 +1309,9 @@ class HomeGuardService : AccessibilityService() {
         pkg in FIRMWARE_BOOT_APPS && SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && !keySeen
 
     private var keySeen = false
+
+    /** elapsedRealtime of the last key the filter saw, for bootTargetCovered. */
+    private var keyAtElapsed = Long.MIN_VALUE
 
     private fun justUpdated(): Boolean = runCatching {
         System.currentTimeMillis() - packageManager.getPackageInfo(packageName, 0).lastUpdateTime < 2 * 60_000
@@ -1540,6 +1554,12 @@ class HomeGuardService : AccessibilityService() {
         // first MotionEvent threw in system_server 0.5 s after it connected (issue #1109, the
         // reporter's crash log; 1.75, which stopped filtering for any mouse, never did).
         val mouseHang = mouseAttached && (xiaomiInput || mouseDownedSystem(this))
+        // A gamepad on Xiaomi's input stack hangs it with Aerial itself in front too, not only in a
+        // game: MiTV-MFTR0 (Android 11, OS2.0.23) with an Xbox Wireless Controller over Bluetooth,
+        // any button pressed on Aerial's Home, and the watchdog restarted the TV with #774's stack
+        // (issue #1882: five dropbox records; neverFilterKeys stopped it). As with a mouse, Home then
+        // goes to the system and the guard brings Aerial back from PatchWall.
+        val padHang = gamepadAttached && xiaomiInput
         // A Home press taken in Aerial stays taken until its key comes up, wherever Aerial went
         // meanwhile: held, it opens the recent apps, and on TCL T966D5 (Android 14, issue #1402,
         // the reporter's 1.89 log) that is the launcher's MainActivity, so Aerial paused, the filter
@@ -1552,14 +1572,14 @@ class HomeGuardService : AccessibilityService() {
         // SHIELD, Android 11, issue #1798: the reporter's logcat, "stopped filtering keys" 16 ms
         // before WindowManager saw the key up). The hold ends with the key, as a press is short.
         val padGameNow = padGame && !homeStillDown
-        val wanted = !keysPassThrough && !screenOff && !padGameNow && !mouseHang &&
+        val wanted = !keysPassThrough && !screenOff && !padGameNow && !mouseHang && !padHang &&
             (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R || aerialInFront || always || homeStillDown)
         // A profile asking for the filter has it with Aerial the default Home too. Coocaa firmware
         // starts its own launcher on Home through a category of its own whatever Home resolves
         // to, and on 8R39_K5C (Android 8) filterHomeAlways written over ADB changed nothing, a
         // held volume key still repeating, so the filter never came on (issue #1462).
         val homeWanted = wanted && (!isDefaultHome() || defaultHomeNeedsHomeFilter || always)
-        val cecWanted = !screenOff && !mouseHang && CecHome.active(this, lastWindow?.first)
+        val cecWanted = !screenOff && !mouseHang && !padHang && CecHome.active(this, lastWindow?.first)
         filteringForCecOnly = cecWanted && !homeWanted
         var want = if (homeWanted || cecWanted) info.flags or flag else info.flags and flag.inv()
         if (GuardSetup.isUserUnlocked(this) && DeviceProfile.current(this).neverFilterKeys) want = want and flag.inv()
@@ -1686,6 +1706,7 @@ class HomeGuardService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         keySeen = true
+        if (event.keyCode !in VOLUME_KEYS) keyAtElapsed = SystemClock.elapsedRealtime()
         if (!GuardSetup.isUserUnlocked(this)) return false
         if (event.keyCode in VOLUME_KEYS) {
             return if (filteringForCecOnly || (isDefaultHome() && defaultHomeNeedsHomeFilter)) {

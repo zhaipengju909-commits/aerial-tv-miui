@@ -294,6 +294,7 @@ class MainActivity : ComponentActivity() {
         SourceLooks.init(this)
         AppNames.init(this)
         AerialSettings.init(this)
+        SystemProbe.noteXgimiFirmware(this)
         Restricted.init(this)
         KidsWatch.start(this)
         // After the settings: the artwork's size follows the number of apps a row.
@@ -526,7 +527,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             DiagLog.i("$reason: opening ${intent.first}, what the TV starts on")
-            BootOpen.noteOpened(this@MainActivity)
+            BootOpen.noteOpened(this@MainActivity, again)
             openedAppSinceHome = true
             open(intent.second)
             if (again && id != null) nudgeVolumeAfterReopen()
