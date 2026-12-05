@@ -300,6 +300,7 @@ NanoHTTPD 监听 8790 端口，路径前缀是 8 位随机令牌（每次打开�
 - 移动模式下点某个磁贴把 App 移到那里，点这个 App 本身或空白处完成。提示文字按 `Configuration.touchscreen` 显示带触屏的版本。
 - 音量、亮度滑块：左右拖动按步数调（音量按最大值分步，亮度 20 步）。小米 MFTR0 接 HDMI ARC 功放时，音量每一步都要等功放回应，快速拖动会丢步。
 - 外接音响掌握音量（索尼 + eARC 回音壁的「系统音频控制」）：每一步被转成 CEC 音量键，`STREAM_MUSIC` 停在原值。`SystemProbe.adjustVolume` 前后各读一次，连续两步「不在两端、没静音、数值没变」（`stuckStep`，单测 `ExternalVolumeTest`）就标成 `external`，音量行不画进度、写「由音响控制」，步进照发；哪一步动了就恢复。诊断 `volume_external=`（#1562）。
+- 状态读取（`HomeViewModel.refreshSystem`）：信号源、首页状态、亮度在后台读；网络和音量在赋值的那一刻在主线程读。原来先在后台读、等慢的几项读完才赋值，中间广播或回调设的新值会被旧值盖掉：索尼 VH21 开机后图标一直静音（系统早已 `Muted: false`，#1530），小米 4A 安卓 6 插网线开机一直显示 Wi-Fi 禁用（#1889）。控制中心打开时和开着时每 3 秒（`refreshPanel`）也重读音量。
 - `MainActivity.dispatchTouchEvent` 重置空闲计时；屏保显示时，这次触摸从按下到抬起只用来关屏保。
 
 ## 桌面接管（guard/）
@@ -310,6 +311,9 @@ NanoHTTPD 监听 8790 端口，路径前缀是 8 位随机令牌（每次打开�
 安装：install.sh 授权（WRITE_SECURE_SETTINGS、通知监听、SAW、WRITE_SETTINGS）
   → MainActivity.onStart → GuardSetup.ensureEnabled()（把守护写进 enabled_accessibility_services）
   → 5 秒后 rebindIfStalled()（已启用但没运行 → 先移除、1.5 秒后加回，触发重绑）
+  → 装有 com.jmgo.hippo 时（坚果 / 微果固件只许 hippo 改 enabled_accessibility_services，别人写的被静默丢掉，#1888 #1887）：
+    rebindIfStalled 改发 hippo 的广播 action.jmgo.request.accessibility.service（enabled=false，1.5 秒后 true），
+    ensureEnabled 写完读回还没有时发 enabled=true；只发 true 对已在列表里的服务不起作用（报告人 adb 实测）
 开机：守护、RevivalListener、BootReceiver 都声明了 directBootAware（#45），用户解锁之前就绑定
   - 锁定期间只记窗口，不启动界面、不拦 HOME；凭据加密存储里的偏好（keep_adb、屏保）解锁后再读。例外（PR #1449，极米 H3S）：仍锁定、开机动画已结束（`init.svc.bootanim=stopped`）、亮屏、这次绑定没收到过「Activity 的窗口」事件（只认窗口状态变化、类名能解析成 Activity、不是 Dialog / FallbackHome：极米开机校正的 `TVUIDialog`、RS Pro 2 开机时 `com.android.newsettings/CellView` 这个 View 的事件都不算，#1391），连续两次轮询（约 4 秒）都这样，就启动一次 Aerial（固件作废了 HOME 首选、选择框画不出来，整屏黑）；解锁轮询照常继续
   - ACTION_USER_UNLOCKED → 1.5 秒后按下面的规则接管。TCL 75S365C 上从解锁到 Aerial 7.6 秒 → 约 2 秒。解锁不受 3 分钟开机窗口限制（极米 Play 6 low-RAM 开机 5 分 35 秒才解锁，#1126）；极米 GMUI 的「选择桌面」`xgimiframeworkui/.resolver.ResolverActivity` 在前台时按原桌面处理（PR #1115）
@@ -331,7 +335,7 @@ NanoHTTPD 监听 8790 端口，路径前缀是 8 位随机令牌（每次打开�
     或者电视自己「开机播放上次的信号源」（小米 PatchWall 的 autoPlay），都以电视为准
   - 当贝的 `com.dangbei.action.STR_SHUTDOWN`（强停 Aerial 前约 0.5 秒）→ `disableSelf()` 退出列表，并把时间和 boot id 写进存储；两分钟内同一次开机里的启动（固件强停后马上把 Aerial 当桌面拉起）不加回，SCREEN_ON 清记录后加回（`GuardSetup.shuttingDown`；DBF3 Air 关机时 system_server 崩溃，#1497）
   - 控制中心装的更新：新版本的守护绑定时，2 分钟内刚升级、亮屏、有 `installer_opened_at` 记录 → 1.5 秒后拉回 Aerial 一次（当贝 DBF6 安装器停在「已安装」页，#1544）
-  - adb_enabled 的 ContentObserver → keep_adb 时写回 1，但亮屏使用中（开机 3 分钟后、亮屏 1 分钟后、这次绑定 1 分钟后：待机强停后被拉起的守护收不到那次 SCREEN_ON，#1537）被关掉时当成户主自己关的：不写回、keep_adb 关掉（`GuardSetup.adbSwitchedOffInUse`，#1399：TCL 隐藏菜单关再开 ADB 被顶回去后一直「获取失败」）；开机几分钟内 5555 不通时把 adb_enabled 切 0 再切 1 重启 adbd（#454），只在安卓 6–10 做：小米电视 3 安卓 5.0.1 上这一切把 TCP 模式的 adbd 停死了（#1099）
+  - adb_enabled 的 ContentObserver → keep_adb 时写回 1，但亮屏使用中（开机 3 分钟后、亮屏 1 分钟后、这次绑定 1 分钟后：待机强停后被拉起的守护收不到那次 SCREEN_ON，#1537）被关掉时当成户主自己关的：不写回、keep_adb 关掉（`GuardSetup.adbSwitchedOffInUse`，#1399：TCL 隐藏菜单关再开 ADB 被顶回去后一直「获取失败」）。ADB 被关后 2 秒再判断，「亮屏多久」还要和用量统计里最近的 `SCREEN_INTERACTIVE` / `SCREEN_NON_INTERACTIVE` 取较短的（安卓 9 起、有用量权限时；守护自己记的亮灭屏会过期，小米 MFTR0 上 keep_adb 修过一次又被结束，见机型笔记）；结束时原因存在偏好 `keep_adb_ended`，诊断报告和 ConfigReceiver 回复里有；开机几分钟内 5555 不通时把 adb_enabled 切 0 再切 1 重启 adbd（#454），只在安卓 6–10 做：小米电视 3 安卓 5.0.1 上这一切把 TCP 模式的 adbd 停死了（#1099）
   - 音量键（创维酷开，#937 #1058 #1091 #1113）：有的固件音量键的抬起根本不经过过滤层，按下却经过（1.77 的诊断里守护只有 down；酷开 C10 系统日志里按下走了 VolServer 的 Local 和 Broadcast 两条通道、抬起只回 Local）。守护把按下传下去，固件第二条通道等不到抬起，每 50 ms 连发到下一次按键。守护看到「传下去的音量按下没等到抬起、1 秒以后又来了下一次按下」就按 Build.FINGERPRINT 记进 prefs `guard_volume_lift_unseen`，之后音量按下一律不传下去（固件在过滤层之前已调过）；拦下后 300 ms 音量没动就自己调一格（`volumeStepIfUnmoved`，调完更新 `volumeSeen`，免得下一次被当成「固件先调过」）。每台第一次仍会连冲一回。安卓 9 模拟器上用 hid 两个设备造过；TCL MT5879（固件先调音量）不会误判。守护状态行 `volumeLiftUnseen=`。1.77 的另一半仍在：守护记下看到的抬起（`volumeKeyCameUp`），`MainActivity.dispatchKeyEvent` 丢掉抬起之后还在连发的音量键。按住时遥控器每约 200 ms 发一次新的按下，比补格的 300 ms 快：新的按下先把上一次没补的补上（`volumeStepPending`），否则整段按住只补一格（A7D，#937）。自己补的那一格带 `FLAG_SHOW_UI`（固件没管这次按下，不然看不到音量条，小米 ANSM0 #1498）；被留下的按下的抬起到过守护（`takenVolumeLiftSeen`）以后，按住时也按连发节奏一直调（`volumeRepeatShowsUi`，最长 8 秒，TCL ak30a5 #1499）。默认桌面时的过滤 `defaultHomeNeedsHomeFilter` 原来只看 `com.cvte.factory.at`（红米投影仪 Lite 按主页键会结束前台进程），酷开 C10 也有这个包，过滤开着时音量被固件分发两次、连冲（#1113）；有 `com.tianci.system` 时不算
   - 「被留下的音量键抬起能回到守护」（`takenVolumeLiftSeen`，1.96 起据此按住连调）和 `volumeLiftUnseen` 一样按固件指纹记在磁盘（`guard_taken_volume_lift_seen`）：只记内存时每次重启、进程被杀后第一次按住只走一格（TCL ak30a5，#1521）。
   - 开机 3 分钟内复活时，Aerial 的主页不在前台被当成「用户在别的 App」（#989）；但守护看到原桌面的主页面到前台时会记进 prefs（`GuardSetup.noteStockHomeInFront`），原桌面是在 Aerial 离开之后上来的就照样拉回（#1047，小米 MTEQ0 开机 40 秒后被固件推回 PatchWall、2 秒后被强停）
