@@ -340,7 +340,8 @@ class MainActivity : ComponentActivity() {
                     onAppInfo = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", it, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
                     onUninstall = { open(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", it, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
                     // Posted so the key-up of the Back press that started it does not end it at once.
-                    onStartScreensaver = { idleHandler.postDelayed({ startScreensaver(asked = true) }, 150) },
+                    // One at a time, and dropped by the next key or touch (see dispatchKeyEvent).
+                    onStartScreensaver = { idleHandler.removeCallbacks(startAsked); idleHandler.postDelayed(startAsked, 150) },
                 )
             }
         }
@@ -726,6 +727,8 @@ class MainActivity : ComponentActivity() {
 
     private val idleHandler = Handler(Looper.getMainLooper())
     private val showScreensaver = Runnable { if (vm.resumed) startScreensaver(asked = false) }
+    /** Back on the top row, 150 ms after its lift. */
+    private val startAsked = Runnable { if (vm.resumed) startScreensaver(asked = true) }
 
     /** The Dolby Vision screensaver's start, fetched to disk while Home is still up (AerialStart.prepareAhead). */
     private val prepareScreensaver = Runnable {
@@ -922,6 +925,11 @@ class MainActivity : ComponentActivity() {
         }
         if (keysLogged++ < 200) DiagLog.i("key ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"} #${event.repeatCount} at ${event.eventTime}, view focused ${currentFocus != null}")
         restartIdleTimer()
+        // A press after Back asked for the screensaver, before it came up, cancels it. Otherwise
+        // Back pressed twice queued a second start, which brought the screensaver back 150 ms
+        // after the next key had ended it: Back pressed to leave it toggled it on and off four
+        // times in 1.5 s (XGIMI H6 4K, issue #1618, the reporter's diag log).
+        if (event.action == KeyEvent.ACTION_DOWN) idleHandler.removeCallbacks(startAsked)
         // A lift whose press never reached Aerial: Coocaa C10's hotkey service takes the press of
         // its focus and settings keys and lets only the lift through (issue #915, the reporter's
         // WindowManager log). In the screensaver that lift ends it as a press would.
@@ -961,6 +969,7 @@ class MainActivity : ComponentActivity() {
         restartIdleTimer()
         // As with keys: the touch that ends the screensaver only ends it, through to the lift.
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            idleHandler.removeCallbacks(startAsked)
             swallowTouch = vm.screensaverVisible
             if (swallowTouch) hideScreensaver()
         }
@@ -1212,6 +1221,11 @@ class MainActivity : ComponentActivity() {
         try {
             FilmAfterInput.noteOpened(this, app.launchIntent())
             if (app.source != null) allowInputThroughHome(app.launchIntent())
+            // Xiaomi's children's desk is a screen of PatchWall: the guard, which reads the
+            // firmware's running_package_name, took com.mitv.tvhome coming up for a Home press and
+            // brought Aerial back 0.2 s after the tile opened it (MiTV-MFFU0, issue #1918, the
+            // reporter's log; MiTV-MFTR0 the same). Opened on purpose, like PatchWall's own tile.
+            if (app.shortcut != null) allowInputThroughHome(app.launchIntent())
             if (HisenseSources.open(this, app.launchIntent())) return
             startActivity(settingsLaunchIntent(this, app.launchIntent()), options)
         } catch (e: Exception) {
@@ -1282,10 +1296,11 @@ class MainActivity : ComponentActivity() {
     /**
      * An input opened through an activity that is also one of the TV's Homes, which the guard
      * would take for the stock launcher and close: JMGO H931's com.jmgo.tv/.MainActivity tunes the
-     * input and is a Home candidate as well (issue #1481). Opened on purpose, like its tile.
+     * input and is a Home candidate as well (issue #1481). Opened on purpose, like its tile. Also a
+     * place inside the stock launcher (Apps.shortcuts), which names only the package.
      */
     private fun allowInputThroughHome(intent: Intent) {
-        val pkg = intent.component?.packageName ?: return
+        val pkg = intent.component?.packageName ?: intent.`package` ?: return
         if (pkg != packageName && isHomeApp(pkg)) HomeGuardService.allowStockLauncher(this)
     }
 
