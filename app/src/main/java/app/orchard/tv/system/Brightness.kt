@@ -98,7 +98,7 @@ object Brightness {
      * and the firmware refuses third-party writes to its own setting, so Aerial tracks the level it
      * set, seeded once per process from the panel itself when it has none.
      */
-    private var mitvLevel: Int? = null
+    @Volatile private var mitvLevel: Int? = null
 
     private const val PREFS = "aerial"
     private const val KEY_MITV_LEVEL = "mitv_backlight"
@@ -114,12 +114,25 @@ object Brightness {
     /** Current level as 0..1, or null when Aerial cannot change it on this TV. */
     fun level(context: Context): Float? = level(context, probeSkyworth = true)
 
+    /**
+     * Where the row shows the TV's own level rather than a percentage: how many notches that level
+     * has (a Hisense laser set's 0..10, a VIDAA panel's 0..30); null for a percentage.
+     * [VidaaBacklight.active] is set by the level read that runs before Control Center opens.
+     */
+    fun notches(context: Context): Int? = when {
+        HisenseLaserPanel.active -> HisenseLaserPanel.LEVEL_MAX
+        VidaaBacklight.active -> VidaaBacklight.LEVEL_MAX
+        else -> null
+    }
+
     private fun level(context: Context, probeSkyworth: Boolean): Float? {
         SystemProbe.noteXgimiFirmware(context)
         // FengOS projectors: never read or write it (SystemProbe.hidesBrightness, issue #1668).
         if (SystemProbe.hidesBrightness(context)) return null
         // Hisense laser: the light source's own level, which screen_brightness does not touch.
         HisenseLaserPanel.level(context)?.let { return it }
+        // Hisense VIDAA on the MStar middleware: the panel's own 0..30 backlight (VidaaBacklight).
+        VidaaBacklight.level(context)?.let { return it }
         // XGIMI: the real brightness is the DLP light-engine level; the system screen_brightness
         // setting does not follow it (issue #241).
         SystemProbe.xgimiBrightnessLevel()?.let { return it }
@@ -200,6 +213,11 @@ object Brightness {
             val next = HisenseLaserPanel.step(current, direction)
             HisenseLaserPanel.setLevel(context, next)
             return next
+        }
+        // Hisense VIDAA backlight: one of the panel's own 31 notches a step, for the same reason.
+        VidaaBacklight.level(context)?.let { current ->
+            val next = VidaaBacklight.step(current, direction)
+            return if (VidaaBacklight.setLevel(context, next)) next else current
         }
         SystemProbe.xgimiBrightnessLevel()?.let { current ->
             val next = xgimiStep(current, direction) ?: return current
@@ -291,7 +309,7 @@ private object JmgoDlp {
 
     private class Api(val manager: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method)
 
-    private var failed = false
+    @Volatile private var failed = false
     private var cached: Api? = null
 
     @Synchronized
@@ -374,7 +392,7 @@ private object TclPicture {
 private object TclPq {
     private class Api(val manager: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method, val current: Any, val save: Any)
 
-    private var failed = false
+    @Volatile private var failed = false
 
     private fun api(context: Context): Api? {
         if (failed) return null
@@ -413,7 +431,7 @@ private object TclPq {
  */
 private object SkyworthPicture {
     private class Api(val api: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method)
-    private var failed = false
+    @Volatile private var failed = false
     private var cached: Api? = null
 
     fun isSkyworth(context: Context): Boolean =
