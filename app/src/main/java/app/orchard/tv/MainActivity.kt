@@ -82,6 +82,7 @@ import app.orchard.tv.system.BootOpen
 import app.orchard.tv.system.CecSwitch
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.FrameStats
+import app.orchard.tv.system.HisiliconTpvSources
 import app.orchard.tv.wallpaper.AerialFormats
 import app.orchard.tv.wallpaper.ScreensaverMode
 import app.orchard.tv.system.SystemScreensaver
@@ -285,7 +286,7 @@ class MainActivity : ComponentActivity() {
         val fresh = savedInstanceState == null
         FontWarmup.start(this)
         val uhd = UhdCanvas.scale(this)
-        if (DiagLog.softLayer(this)) app.orchard.tv.ui.components.allowHardwareBitmaps = false
+        if (DiagLog.softLayer(this) || !DiagLog.hardwareBitmaps(this)) app.orchard.tv.ui.components.allowHardwareBitmaps = false
         Wallpapers.init(this)
         // A receiver may have started the wallpapers with the app's size; Home's window is the one.
         Wallpapers.fitScreen(this)
@@ -686,7 +687,7 @@ class MainActivity : ComponentActivity() {
         } else null
         DiagLog.i(
             "display ${m.widthPixels}x${m.heightPixels} ${m.densityDpi}dpi, canvas density ${canvasDensity(m)}, uhd ${UhdCanvas.scale(this)} (${UhdCanvas.why}); $modes; " +
-                "hwui ${systemProperty("debug.hwui.renderer")}, soft_layer=${DiagLog.softLayer(this)}, soft_clock=${DiagLog.softClock(this)} (gles ${DiagLog.glesMajor(this)}), saver_fade_offscreen=${DiagLog.saverFadeOffscreen(this)}",
+                "hwui ${systemProperty("debug.hwui.renderer")}, soft_layer=${DiagLog.softLayer(this)}, hw_bitmaps=${DiagLog.hardwareBitmaps(this)}, soft_clock=${DiagLog.softClock(this)} (gles ${DiagLog.glesMajor(this)}), saver_fade_offscreen=${DiagLog.saverFadeOffscreen(this)}",
         )
         val listener = ViewTreeObserver.OnDrawListener {
             draws++
@@ -1272,6 +1273,7 @@ class MainActivity : ComponentActivity() {
             // brought Aerial back 0.2 s after the tile opened it (MiTV-MFFU0, issue #1918, the
             // reporter's log; MiTV-MFTR0 the same). Opened on purpose, like PatchWall's own tile.
             if (app.shortcut != null) allowInputThroughHome(app.launchIntent())
+            if (HisiliconTpvSources.open(this, app.launchIntent())) return
             if (HisenseSources.open(this, app.launchIntent())) return
             startActivity(settingsLaunchIntent(this, app.launchIntent()), options)
         } catch (e: Exception) {
@@ -1352,6 +1354,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(intent: Intent) {
         FilmAfterInput.noteOpened(this, intent)
+        if (HisiliconTpvSources.open(this, intent)) return
         if (intent.hasExtra("inputSrc")) allowInputThroughHome(intent)
         // Older Konka: the input first, then its page, which only shows what is on (issue #710).
         if (KonkaSources.needsSwitch(intent)) {

@@ -157,7 +157,9 @@ object SystemProbe {
     /**
      * TCL tcl_m7642 (雷鸟 65S515D, Android 9) has adjustStreamVolume note the change in battery stats,
      * which needs a system permission: it threw and Control Center crashed at the first step (issue
-     * #15). Setting the level is the way left there.
+     * #15). Setting the level is the way left there. Wanbo WPB81 (Hi3751V553, Android 9) rejects
+     * ADJUST_RAISE / ADJUST_LOWER with IllegalArgumentException("Bad direction ±1"), which crashed
+     * Control Center the same way (issue #1955, the reporter's logcat).
      */
     fun adjustVolume(context: Context, direction: Int, fromKey: Boolean = false, showUi: Boolean = false) {
         val am = context.getSystemService<AudioManager>() ?: return
@@ -182,7 +184,8 @@ object SystemProbe {
                 if (direction > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
                 flags,
             )
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
+            if (e !is SecurityException && e !is IllegalArgumentException) throw e
             runCatching {
                 val level = am.getStreamVolume(AudioManager.STREAM_MUSIC) + if (direction > 0) 1 else -1
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, level.coerceIn(0, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), flags)
@@ -196,9 +199,16 @@ object SystemProbe {
             // See adjustVolume: no other way to mute there.
             runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, volumeFlags(context, fromKey = false)) }
         } else {
-            legacyMuted = !legacyMuted
-            @Suppress("DEPRECATION")
-            am.setStreamMute(AudioManager.STREAM_MUSIC, legacyMuted)
+            // Not left to throw: an exception here ended Aerial, and the app before it came to the
+            // front, which is what MiTV-ANTL0 (Android 5.1.1, issue #1857) did on OK at the volume
+            // row; adjustVolume met firmware throwing on the same calls (#15, #1955). Unconfirmed
+            // there: the reporter's log was cut off before the press.
+            val want = !legacyMuted
+            runCatching {
+                @Suppress("DEPRECATION")
+                am.setStreamMute(AudioManager.STREAM_MUSIC, want)
+                legacyMuted = want
+            }.onFailure { DiagLog.i("mute: setStreamMute($want) threw ${it.javaClass.simpleName}: ${it.message}") }
         }
     }
 
@@ -368,6 +378,9 @@ object SystemProbe {
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.pptv.setting", "com.pptv.setting.root.SettingsActivity")),
             // XGIMI GMUI (Z7X, Android 9) neither; its settings open by link (issue #241).
             Intent(Intent.ACTION_VIEW, Uri.parse("Settings://com.xgimi.misckey.main/mainPage")),
+            // XGIMI XK03U (ironman, m7221, Android 8) neither; this activity of its settings app
+            // opens them (issue #1822, the reporter's adb on the TV).
+            Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.android.newsettings", "com.xgimi.newsettings.mock.MockActivity")),
             // Huawei smart screen V65 (HEGE-560, honghu818, Android 10) neither; its settings app
             // takes tvsetting:// links (issue #1394, the reporter's dumpsys package).
             Intent(Intent.ACTION_VIEW, Uri.parse("tvsetting://com.huawei.homevision.settings/main")),
@@ -562,6 +575,7 @@ object SystemProbe {
     }
 
     fun startSettingsIntent(context: Context, intent: Intent) {
+        if (HisiliconTpvSources.open(context, intent)) return
         if (HisenseSources.open(context, intent)) return
         if (intent.component == ChanghongSettings.component) {
             if (ChanghongSettings.open(context, intent)) return
@@ -1046,6 +1060,7 @@ object SystemProbe {
         .ifEmpty { HisenseSources.load(context) }
         .ifEmpty { VidaaSiloSources.load(context) }
         .ifEmpty { KonkaSources.load(context) }
+        .ifEmpty { HisiliconTpvSources.load(context) }
         .ifEmpty { tclSources(context) }
         .ifEmpty { whaleySources(context) }
         .ifEmpty { dangbeiHuanglongSources(context) }
