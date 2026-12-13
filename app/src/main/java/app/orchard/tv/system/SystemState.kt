@@ -38,7 +38,7 @@ fun ConnectivityManager.currentNetwork(): Network? {
 data class NetworkStatus(val kind: NetKind = NetKind.Offline, val name: String? = null, val level: Float = 1f, val vpn: Boolean = false)
 
 /** [external]: the steps go to a sound system over HDMI-CEC and [level] says nothing (issue #1562). */
-data class VolumeStatus(val level: Int = 0, val max: Int = 100, val muted: Boolean = false, val external: Boolean = false) {
+data class VolumeStatus(val level: Int = 0, val max: Int = 100, val muted: Boolean = false, val external: Boolean = false, val hdmiArc: Boolean = false) {
     val fraction: Float get() = if (max == 0) 0f else level / max.toFloat()
 }
 
@@ -116,11 +116,14 @@ object SystemProbe {
 
     fun volume(context: Context): VolumeStatus {
         val am = context.getSystemService<AudioManager>() ?: return VolumeStatus()
+        val hdmiArc = HisenseArcVolume.active(context)
+        val level = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         return VolumeStatus(
-            level = am.getStreamVolume(AudioManager.STREAM_MUSIC),
+            level = level,
             max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
-            muted = if (Build.VERSION.SDK_INT >= 23) am.isStreamMute(AudioManager.STREAM_MUSIC) else legacyMuted,
-            external = externalVolume,
+            muted = if (Build.VERSION.SDK_INT >= 23) am.isStreamMute(AudioManager.STREAM_MUSIC) else legacyMuted && (mutedAtLevel == null || level == 0),
+            external = hdmiArc ?: externalVolume,
+            hdmiArc = hdmiArc == true,
         )
     }
 
@@ -203,14 +206,39 @@ object SystemProbe {
             // front, which is what MiTV-ANTL0 (Android 5.1.1, issue #1857) did on OK at the volume
             // row; adjustVolume met firmware throwing on the same calls (#15, #1955). Unconfirmed
             // there: the reporter's log was cut off before the press.
+            // A level raised by the keys since Aerial muted by level ends that mute.
+            mutedAtLevel?.let { if (runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(0) > 0) { mutedAtLevel = null; legacyMuted = false } }
+            mutedAtLevel?.let { saved ->
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0) }
+                    .onFailure { DiagLog.i("mute: restoring level $saved threw ${it.javaClass.simpleName}") }
+                mutedAtLevel = null
+                legacyMuted = false
+                return
+            }
             val want = !legacyMuted
             runCatching {
                 @Suppress("DEPRECATION")
                 am.setStreamMute(AudioManager.STREAM_MUSIC, want)
                 legacyMuted = want
-            }.onFailure { DiagLog.i("mute: setStreamMute($want) threw ${it.javaClass.simpleName}: ${it.message}") }
+            }.onFailure {
+                DiagLog.i("mute: setStreamMute($want) threw ${it.javaClass.simpleName}: ${it.message}")
+                // MiTV-ANTL0 (Android 5.1.1, issue #1857, 2.28's log): SecurityException, the
+                // service writing a setting for user -2 as the caller. Steps work there, so mute
+                // by setting the level to 0 and put the level back on the next press.
+                if (want) runCatching {
+                    val level = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    if (level > 0) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                        mutedAtLevel = level
+                        legacyMuted = true
+                    }
+                }.onFailure { e -> DiagLog.i("mute: level 0 threw ${e.javaClass.simpleName}") }
+            }
         }
     }
+
+    /** The level before a mute done by setting the level to 0, where setStreamMute throws (#1857). */
+    @Volatile private var mutedAtLevel: Int? = null
 
     fun homeStatus(context: Context): HomeStatus {
         val resolved = context.packageManager.resolveActivity(
@@ -257,8 +285,23 @@ object SystemProbe {
         ChanghongSettings.intent(context)
             ?: fengOsSettingsIntent(context)
             ?: xgimiSettingsIntent(context, "Settings://com.xgimi.misckey.main/mainPage")
+            ?: smartisanSettingsIntent(context)
             ?: konkaSettingsIntent(context)
             ?: settingsActivityIntent(context)
+
+    /**
+     * Konka 9652 (kkm7642, Android 9) runs Smartisan TNT (ME柚OS): Konka's settings service is
+     * there but started, it shows nothing, and Control Center's Settings did nothing; the system's
+     * settings page answers ACTION_SETTINGS with Smartisan's own activity and opens (issue #2004,
+     * the reporter's adb on the TV). Known by that activity.
+     */
+    private fun smartisanSettingsIntent(context: Context): Intent? =
+        Intent(Settings.ACTION_SETTINGS).takeIf { i ->
+            runCatching {
+                context.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.name
+                    ?.startsWith("com.smartisan.settings.") == true
+            }.getOrDefault(false)
+        }
 
     /**
      * Konka's full settings menu (picture, sound and the rest) is a panel its settings app shows as

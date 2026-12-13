@@ -1,5 +1,6 @@
 package app.orchard.tv
 
+import app.orchard.tv.system.Receivers
 import android.app.ActivityOptions
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
         val picture = Wallpapers.lockedBootBackdrop(this)?.takeIf { it.exists() }
             ?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
         window.setBackgroundDrawable(picture?.let { BitmapDrawable(resources, it) } ?: ColorDrawable(Color.BLACK))
-        ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), ContextCompat.RECEIVER_EXPORTED)
+        Receivers.register(this, unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED), ContextCompat.RECEIVER_EXPORTED)
         // Unlocked between the check and the registration.
         if (GuardSetup.isUserUnlocked(this)) startReal(null)
     }
@@ -355,7 +356,7 @@ class MainActivity : ComponentActivity() {
             setContent(content = home)
         }
 
-        ContextCompat.registerReceiver(
+        Receivers.register(
             this, screenOnReceiver,
             IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
             ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -364,7 +365,7 @@ class MainActivity : ComponentActivity() {
         // mounted, which on Sony KD-65X9088H came after the boot catch-up: they stayed off Home
         // until Aerial restarted (issue #1829). No package broadcast is sent for them, only this
         // one, so it is heard while Home exists, stopped or not. Protected: only the system sends it.
-        ContextCompat.registerReceiver(
+        Receivers.register(
             this, externalAppsReceiver,
             IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE).apply { addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE) },
             ContextCompat.RECEIVER_EXPORTED,
@@ -1060,7 +1061,7 @@ class MainActivity : ComponentActivity() {
         }
         idleHandler.postDelayed({ GuardSetup.rebindIfStalled(appCtx) }, 5_000)
         vm.reloadIfPackagesChanged()
-        ContextCompat.registerReceiver(
+        Receivers.register(
             this, packageReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -1071,7 +1072,7 @@ class MainActivity : ComponentActivity() {
             },
             ContextCompat.RECEIVER_EXPORTED,
         )
-        ContextCompat.registerReceiver(
+        Receivers.register(
             this, volumeReceiver,
             // Mute changes too: Sony BRAVIA VH21 (Android 12) mutes music at power-on and its
             // audio output service unmutes it a while later with no volume change, and Control
@@ -1080,7 +1081,7 @@ class MainActivity : ComponentActivity() {
             IntentFilter("android.media.VOLUME_CHANGED_ACTION").apply { addAction("android.media.STREAM_MUTE_CHANGED_ACTION") },
             ContextCompat.RECEIVER_EXPORTED,
         )
-        ContextCompat.registerReceiver(
+        Receivers.register(
             this, dayReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_DATE_CHANGED)
@@ -1128,7 +1129,7 @@ class MainActivity : ComponentActivity() {
         CecSwitch.register(this)
         if (!minuteReceiverOn) {
             // TIME_TICK is a protected system broadcast; it is only delivered to registered receivers.
-            ContextCompat.registerReceiver(this, minuteReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
+            Receivers.register(this, minuteReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
             minuteReceiverOn = true
         }
         KidsWatch.homeInFront = true
@@ -1329,7 +1330,7 @@ class MainActivity : ComponentActivity() {
      * coocaa.intent.category.MYAPP_DISMISS).
      */
     private fun startStockDirectly(app: AppEntry): Boolean {
-        // Coocaa firmware from Android 13 only. On every other TV a failed stock-launcher start
+        // Coocaa firmware from Android 12 only. On every other TV a failed stock-launcher start
         // used to end there; trying the component once more with MAIN alone would change what those
         // TVs do, so keep the extra attempt behind the same check bringBackIntent() uses.
         if (!hidesStandardTasks(this)) return false
@@ -1514,7 +1515,7 @@ class MainActivity : ComponentActivity() {
          * root tasks, and Aerial started as Home showed and took keys at once. Where Aerial is not the
          * system's Home the category stays off: it made the system open a second, home-type task with
          * a fresh MainActivity every time (Xiaomi MiTV-MFTR0, 1.11). Only on Coocaa firmware from
-         * Android 13 ([hidesStandardTasks]): other TVs with Aerial as their Home keep the start they had.
+         * Android 12 ([hidesStandardTasks]): other TVs with Aerial as their Home keep the start they had.
          */
         fun bringBackIntent(context: Context): Intent {
             val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -1540,11 +1541,14 @@ class MainActivity : ComponentActivity() {
                 runCatching { context.packageManager.getPackageInfo("com.jmgo.launcher", 0) }.isSuccess
 
         /**
-         * Coocaa firmware (com.tianci.system) from Android 13, where a standard task's surface can stay
-         * hidden (see [bringBackIntent]). Seen on Skyworth 8R734_A7HP and 8R721_A5FP (titanite, PR #992).
+         * Coocaa firmware (com.tianci.system) from Android 12, where a standard task's surface can stay
+         * hidden (see [bringBackIntent]). Seen on Skyworth 8R734_A7HP and 8R721_A5FP (titanite,
+         * Android 13, PR #992), and on 85A6F Ultra 8H723_A6FU (Android 12, issue #1933): the window
+         * stayed visible=false / NOT_VISIBLE after the boot start and every Home press, and the
+         * reporter's `am start -c HOME -p app.orchard.tv -f 0x10200000` showed it and took keys at once.
          */
         internal fun hidesStandardTasks(context: Context): Boolean =
-            Build.VERSION.SDK_INT >= 33 &&
+            Build.VERSION.SDK_INT >= 31 &&
                 runCatching { context.packageManager.getPackageInfo("com.tianci.system", 0) }.isSuccess
 
         /**
