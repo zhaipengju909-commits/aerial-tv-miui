@@ -287,7 +287,9 @@ class MainActivity : ComponentActivity() {
         val fresh = savedInstanceState == null
         FontWarmup.start(this)
         val uhd = UhdCanvas.scale(this)
-        if (DiagLog.softLayer(this) || !DiagLog.hardwareBitmaps(this)) app.orchard.tv.ui.components.allowHardwareBitmaps = false
+        app.orchard.tv.ui.components.allowHardwareBitmaps =
+            Build.VERSION.SDK_INT >= 26 && Build.FINGERPRINT != "robolectric" &&
+                !DiagLog.softLayer(this) && DiagLog.hardwareBitmaps(this)
         Wallpapers.init(this)
         // A receiver may have started the wallpapers with the app's size; Home's window is the one.
         Wallpapers.fitScreen(this)
@@ -552,6 +554,11 @@ class MainActivity : ComponentActivity() {
             DiagLog.i("$reason: opening ${intent.first}, what the TV starts on")
             BootOpen.noteOpened(this@MainActivity, again)
             openedAppSinceHome = true
+            // An app that is one of the TV's Homes as well, chosen to start on: opened on purpose,
+            // like its tile. China Mobile TBx1-2e (Hi3798MV320, Android 9): 未来电视 tv.icntv.ott is
+            // the system's Home, and the guard took it for the stock launcher and closed it at once
+            // (issue #2023).
+            if (pkg != null && pkg != packageName && isHomeApp(pkg)) HomeGuardService.allowStockLauncher(this@MainActivity)
             open(intent.second)
             if (again && id != null) nudgeVolumeAfterReopen()
         }

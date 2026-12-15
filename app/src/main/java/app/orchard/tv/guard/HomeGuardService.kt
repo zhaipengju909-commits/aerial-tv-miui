@@ -1,5 +1,6 @@
 package app.orchard.tv.guard
 
+import app.orchard.tv.system.LaunchFallback
 import app.orchard.tv.system.Receivers
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -243,6 +244,8 @@ class HomeGuardService : AccessibilityService() {
                 return
             }
             Log.i(TAG, "stock launcher $pkg in front by usage stats; bringing Aerial back")
+            // A settings page that crashed on the way in: Aerial opens the next one (issue #1995).
+            LaunchFallback.coveredByStockHome()
             val woke = SystemClock.elapsedRealtime() - screenOnAt < WAKE_WINDOW_MS
             if (!woke && homeKeyReachesAerial && isDefaultHome() && pressHomeForStock()) {
                 broughtBackAt = SystemClock.uptimeMillis()
@@ -1387,7 +1390,14 @@ class HomeGuardService : AccessibilityService() {
      * Only an open this recent, which nothing but a wake or a boot makes.
      */
     private fun bootTargetCovered(): Boolean {
-        if (!hasBootSource() || SystemClock.uptimeMillis() - homePressedAt < HOME_LEFT_MS || BootOpen.homeKeyWithin(this, HOME_LEFT_MS)) return false
+        if (!hasBootSource()) return false
+        if (SystemClock.uptimeMillis() - homePressedAt < HOME_LEFT_MS || BootOpen.homeKeyWithin(this, HOME_LEFT_MS)) {
+            // Said, as the other refusals below are: an H96 Max box (RK3528, Android 14) had the
+            // system start its Home over the app just opened at boot, and Aerial came back with no
+            // reason in the report (issue #1956).
+            if (BootOpen.openedWithin(this, BOOT_TARGET_COVER_MS)) DiagLog.i("guard: stock launcher after a Home press; not opening what the TV starts on again")
+            return false
+        }
         if (!BootOpen.openedWithin(this, if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) BOOT_TARGET_COVER_MS else WAKE_TARGET_COVER_MS)) return false
         val (openedAt, reopen) = BootOpen.lastOpen(this) ?: return false
         // Once per open, and not after a key: the firmware's cover comes on its own, while a viewer
@@ -2459,6 +2469,7 @@ class HomeGuardService : AccessibilityService() {
             }
             Log.i(TAG, "stock home $pkg came to the front; bringing Aerial back")
             DiagLog.i("guard: stock home $pkg/$cls in front, not opened on purpose${if (allowStockUntil != 0L) " (allowance ran out)" else ""}; bringing Aerial back")
+            LaunchFallback.coveredByStockHome()
             // Shortly after the screen lit, this is the wake itself (issue #111).
             goHome(woke = SystemClock.elapsedRealtime() - screenOnAt < WAKE_WINDOW_MS)
             return
