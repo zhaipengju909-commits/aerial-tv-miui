@@ -29,6 +29,7 @@ import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.provider.Settings
@@ -43,6 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
@@ -97,8 +99,11 @@ import app.orchard.tv.system.NetKind
 import app.orchard.tv.system.SystemProbe
 import app.orchard.tv.system.HisenseSources
 import app.orchard.tv.system.KonkaSources
+import app.orchard.tv.system.EXTRA_FROM_HOME_KEY
 import app.orchard.tv.system.HomeReopen
+import app.orchard.tv.system.LatePress
 import app.orchard.tv.system.LaunchFallback
+import app.orchard.tv.system.returnsFromRecents
 import app.orchard.tv.system.settingsLaunchIntent
 import app.orchard.tv.update.SelfCompile
 import app.orchard.tv.update.Updates
@@ -336,6 +341,8 @@ class MainActivity : ComponentActivity() {
             // TVs ship at different densities for the same 1080p panel (Xiaomi 320dpi, TCL 240dpi),
             // which would make the same layout bigger on one and smaller on the other. Aerial is
             // designed on a 960×540 canvas, so it scales that canvas to whatever the panel is.
+            // Read again whenever the window changes size: the metrics alone are no Compose state.
+            LocalConfiguration.current
             val canvas = Density(
                 density = canvasDensity(resources.displayMetrics),
                 fontScale = LocalDensity.current.fontScale,
@@ -471,6 +478,7 @@ class MainActivity : ComponentActivity() {
     private val screenOnReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                screenOffAt = SystemClock.uptimeMillis()
                 BootOpen.noteScreenOff(context)
                 if (realStarted) vm.screenOff = true
                 return
@@ -957,6 +965,11 @@ class MainActivity : ComponentActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private val latePress = LatePress(ViewConfiguration.getLongPressTimeout().toLong())
+
+    /** The late keys were looked into, once per Home; see HomeGuardService.keysComeLate. */
+    private var lateKeysLooked = false
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (locked) return super.dispatchKeyEvent(event)
         if (event.keyCode == dreamWokeKey) {
@@ -971,6 +984,13 @@ class MainActivity : ComponentActivity() {
             volumeAtLift = volumeNow()
         }
         if (keysLogged++ < 200) DiagLog.i("key ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"} #${event.repeatCount} at ${event.eventTime}, view focused ${currentFocus != null}")
+        if (latePress.drops(event.action, event.keyCode, event.repeatCount, event.eventTime, SystemClock.uptimeMillis())) return true
+        if (latePress.inARow >= LATE_PRESSES && !lateKeysLooked &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN && event.keyCode != KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            lateKeysLooked = true
+            HomeGuardService.keysComeLate(this)
+        }
         restartIdleTimer()
         // A press after Back asked for the screensaver, before it came up, cancels it. Otherwise
         // Back pressed twice queued a second start, which brought the screensaver back 150 ms
@@ -1043,12 +1063,32 @@ class MainActivity : ComponentActivity() {
         // and checked it). Aerial's own starts of this activity all carry ACTION_MAIN.
         val homeByComponent = intent.action == null && intent.component?.packageName == packageName
         if (intent.hasCategory(Intent.CATEGORY_HOME) || intent.action == Intent.ACTION_MAIN || homeByComponent) {
+            if (broughtBackByRecents(intent)) {
+                DiagLog.i("Home started from the recent apps; it stays as it was left")
+                openedAppSinceHome = false
+                return
+            }
             // Since 1.11 Home Guard answers Home from an app by bringing Aerial back with this same
             // intent, so the intent alone cannot tell Home-on-Home from coming back from an app.
             vm.onHomePressed(resetFocus = !openedAppSinceHome)
             openedAppSinceHome = false
         }
     }
+
+    /**
+     * Back in the recent apps, opened over Aerial, does not close them: SystemUI starts Home, with
+     * the action and category the Home key starts it with. Taken for the key, it put Home back on
+     * its first tile and shut the open folder (S905L3AB box, Android 9, issue #2098; the same on
+     * the Android 9 emulator). SystemUI announces it as "homekey" too, but it is the caller, where
+     * the key's start comes from the system itself with FROM_HOME_KEY. Not after standby, when
+     * Home starts afresh.
+     */
+    private fun broughtBackByRecents(intent: Intent): Boolean = Build.VERSION.SDK_INT >= 22 &&
+        intent.hasCategory(Intent.CATEGORY_HOME) && !intent.hasExtra(EXTRA_FROM_HOME_KEY) &&
+        returnsFromRecents(referrer?.host, SystemClock.uptimeMillis(), awayFrom = pausedAt, screenOffAt = screenOffAt)
+
+    private var pausedAt = Long.MIN_VALUE / 2
+    private var screenOffAt = Long.MIN_VALUE / 2
 
     override fun onStart() {
         super.onStart()
@@ -1141,6 +1181,7 @@ class MainActivity : ComponentActivity() {
             minuteReceiverOn = true
         }
         KidsWatch.homeInFront = true
+        DroidlogicTvControl.homeInFront()
         Weather.whileShown(true)
         idleHandler.removeCallbacks(endHomeBounce)
         vm.homeBounce = false
@@ -1193,6 +1234,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         if (locked) return
         vm.resumed = false
+        pausedAt = SystemClock.uptimeMillis()
         if (minuteReceiverOn) { runCatching { unregisterReceiver(minuteReceiver) }; minuteReceiverOn = false }
         KidsWatch.homeInFront = false
         Weather.whileShown(false)
@@ -1609,6 +1651,9 @@ class MainActivity : ComponentActivity() {
          * opened: its boot screen, or its home activity that comes before it (issue #963).
          */
         const val EXTRA_REOPEN_BOOT = "app.orchard.tv.REOPEN_BOOT"
+
+        /** Presses in a row 450 ms late before Home Guard looks at why; see LatePress. */
+        private const val LATE_PRESSES = 3
 
         /** How long after the key that woke a screensaver other keys are still taken as waking it. */
         const val WAKE_QUIET_MS = 400L
