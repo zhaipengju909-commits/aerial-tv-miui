@@ -57,22 +57,29 @@ class DeviceProfile(
      * keys moved one (issue #115, the reporter's test with the capability removed). Home then goes
      * to the system: 0.2-0.5 s on that TV with the stock launcher showing for about 1 s, and up to
      * 5 s where Android holds app starts after Home (TCL MT5879). The owner's call, so only by profile.
+     *
+     * Built in for TCL MT5879 from firmware 2026100921 (V8-T653T11-LF1V751): it drops a power key
+     * that was injected, as every key the filter passes on is, so the first press after standby lit
+     * the screen for two seconds and the TV slept again; without the filter one press wakes it
+     * (issue #1839, three reporters with the remote). Home there takes 0.4 s from an app and 0.9 s
+     * from Aerial, the TCL launcher showing meanwhile. The filter is all or nothing: it cannot leave
+     * out the power key alone.
      */
     val neverFilterKeys: Boolean = false,
     /**
-     * After a cold boot, switch to this Hisense source (1281 is HDMI 1) for a moment and back to
-     * Android. Hisense HZ32E35A (MSD6A348, Android 4.4.4, Aerial Lite) boots without sound when its
-     * own launcher is not Home: the middleware never opens the sound path of Android's source, and
-     * only a real switch of source does (issue #1880, the reporter's logs and tests). Android's
-     * audio state is the same with and without sound, so nothing tells it apart. Read by Lite only.
+     * After a cold boot, bring Hisense's own launcher up once and lift the mute its firmware leaves
+     * on. Hisense HZ32E35A (MSD6A348, Android 4.4.4, Aerial Lite) boots without sound when its own
+     * launcher is not Home (issue #1880, the reporter's logs and tests; HisenseBootSound).
+     * Android's audio state is the same with and without sound, so nothing tells it apart. Read by
+     * Lite only.
      */
-    val bootSourceVia: Int = 0,
+    val bootUnmute: Boolean = false,
 ) {
     val isEmpty get() = hiddenHardware.isEmpty() && labels.isEmpty() && xiaomiSourceIds.isEmpty() &&
         xiaomiFallbackSourceIds.isEmpty() && !ignoresPictureBacklight && bootStockMs <= 0 &&
-        !ignoresScreenBrightness && !filterHomeAlways && !neverFilterKeys && bootSourceVia <= 0
+        !ignoresScreenBrightness && !filterHomeAlways && !neverFilterKeys && !bootUnmute
 
-    /** The same fields `devices.json` uses, without the matching ones (models, devices, buildMajorBelow, buildAtLeast). */
+    /** The same fields `devices.json` uses, without the matching ones (models, devices, buildMajorBelow, buildAtLeast, incrementalAtLeast). */
     fun toJson(): JSONObject = JSONObject().apply {
         if (hiddenHardware.isNotEmpty()) put("hidden", JSONArray(hiddenHardware.sorted()))
         if (labels.isNotEmpty()) put("labels", JSONObject(labels.toSortedMap().mapKeys { it.key.toString() }))
@@ -83,7 +90,7 @@ class DeviceProfile(
         if (ignoresScreenBrightness) put("ignoresScreenBrightness", true)
         if (filterHomeAlways) put("filterHomeAlways", true)
         if (neverFilterKeys) put("neverFilterKeys", true)
-        if (bootSourceVia > 0) put("bootSourceVia", bootSourceVia)
+        if (bootUnmute) put("bootUnmute", true)
     }
 
     /** Where the profile in use came from, for the diagnostics. */
@@ -112,7 +119,7 @@ class DeviceProfile(
         /** This model's entry in devices.json, ignoring the TV's own profile. */
         fun builtIn(context: Context): DeviceProfile? = runCatching {
             val json = context.assets.open("devices.json").bufferedReader().use { it.readText() }
-            match(json, Build.MODEL, buildMajor(), buildMinor(), Build.DEVICE)
+            match(json, Build.MODEL, buildMajor(), buildMinor(), Build.DEVICE, Build.VERSION.INCREMENTAL.orEmpty())
         }.getOrNull()
 
         /** The TV's own profile as stored, or null when it uses the built-in one. */
@@ -134,7 +141,7 @@ class DeviceProfile(
         }
 
         /** The first entry of [json] (devices.json) for [model] whose firmware condition holds. */
-        fun match(json: String, model: String, buildMajor: Int, buildMinor: Int = 0, device: String = ""): DeviceProfile? {
+        fun match(json: String, model: String, buildMajor: Int, buildMinor: Int = 0, device: String = "", incremental: String = ""): DeviceProfile? {
             val entries = JSONObject(json).getJSONArray("profiles")
             for (i in 0 until entries.length()) {
                 val entry = entries.getJSONObject(i)
@@ -149,6 +156,8 @@ class DeviceProfile(
                     val (major, minor) = entry.getString("buildAtLeast").split('.').map { it.toInt() } + listOf(0)
                     if (buildMajor < major || buildMajor == major && buildMinor < minor) continue
                 }
+                // TCL's display id has no version in it; the incremental one is the build's date and number.
+                if (entry.has("incrementalAtLeast") && (incremental.toLongOrNull() ?: 0L) < entry.getLong("incrementalAtLeast")) continue
                 return parse(entry)
             }
             return null
@@ -170,7 +179,7 @@ class DeviceProfile(
                 ignoresScreenBrightness = o.optBoolean("ignoresScreenBrightness", false),
                 filterHomeAlways = o.optBoolean("filterHomeAlways", false),
                 neverFilterKeys = o.optBoolean("neverFilterKeys", false),
-                bootSourceVia = o.optInt("bootSourceVia", 0).coerceAtLeast(0),
+                bootUnmute = o.optBoolean("bootUnmute", false),
             )
         }
 
