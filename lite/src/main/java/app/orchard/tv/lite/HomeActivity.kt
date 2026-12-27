@@ -220,7 +220,7 @@ class HomeActivity : Activity(), HomeView.Host {
             // Back in the recent apps starts Home too, with no Home key: Home stays as it was left
             // (the full app's broughtBackByRecents, issue #2098).
             if (Build.VERSION.SDK_INT >= 22 && !homeByComponent && !intent.hasExtra(EXTRA_FROM_HOME_KEY) &&
-                returnsFromRecents(referrer?.host, SystemClock.uptimeMillis(), awayFrom = pausedAt, screenOffAt = screenOffAt)
+                returnsFromRecents(referrer?.host, SystemClock.uptimeMillis(), awayFrom = pausedAt, screenOffAt = screenOffAt, recents = recentsPackage())
             ) return
             hideSaver()
             closeAll()
@@ -232,7 +232,11 @@ class HomeActivity : Activity(), HomeView.Host {
     private var pausedAt = Long.MIN_VALUE / 2
     private var screenOffAt = Long.MIN_VALUE / 2
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { screenOffAt = SystemClock.uptimeMillis() }
+        override fun onReceive(context: Context, intent: Intent) {
+            screenOffAt = SystemClock.uptimeMillis()
+            // Switched off in an app: the next evening starts at the first tile (the full app's issue #2154).
+            if (!resumed) home.reset()
+        }
     }
 
     /** Keys whose press came here and which have not been lifted yet. */
@@ -278,6 +282,8 @@ class HomeActivity : Activity(), HomeView.Host {
      */
     private val clockSet = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            Weather.clockSet()
+            showWeather()
             home.refreshClock()
             saver?.refreshTime()
             panels.forEach { (it as? ControlCenter)?.refreshTime() }

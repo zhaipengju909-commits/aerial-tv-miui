@@ -96,6 +96,13 @@ class HomeGuardService : AccessibilityService() {
 
     /** The last window that came to the front, as package to class; null until one does. */
     @Volatile private var lastWindow: Pair<String, String>? = null
+        set(value) {
+            field = value
+            lastWindowAt = SystemClock.uptimeMillis()
+        }
+
+    /** When [lastWindow] came up (uptime): one from before Home left says nothing of what is over it now. */
+    @Volatile private var lastWindowAt = Long.MIN_VALUE / 2
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -1524,8 +1531,7 @@ class HomeGuardService : AccessibilityService() {
         // MainActivity, which the package check still covers. Not timed by BootOpen: this TV sets
         // its clock from the network a while into the boot, which dates the saved open as another
         // boot and let the guard take over 34 s after the input had opened anyway.
-        val jmgoPlayer = last != null && last.first == JMGO_TV &&
-            last.second.endsWith(".AmlogicTvActivity")
+        val jmgoPlayer = last != null && isJmgoPlayer(last.first, last.second)
         if (jmgoPlayer) {
             DiagLog.i("guard: $reason with JMGO's TV player in front; leaving it")
             // The firmware can open the input without Aerial's activity ever running, and then the
@@ -2332,8 +2338,11 @@ class HomeGuardService : AccessibilityService() {
         // TCL's voice assistant (com.tcl.walleve) does at boot on TCL 75S365C, and taking it for
         // an app the viewer chose kept the guard from taking over (PR #45).
         val before = lastWindow?.first
+        // When the window came up, which can be over a second before the guard hears of it.
+        val cameUpAt = SystemClock.uptimeMillis().let { now -> event.eventTime.takeIf { it in 1..now } ?: now }
         if (isActivity(pkg, cls)) {
             lastWindow = pkg to cls
+            lastWindowAt = cameUpAt
             if (!CecHome.active(this, pkg)) {
                 lastCecHomeUp = Long.MIN_VALUE / 2
                 handler.removeCallbacks(cecHomeHold)
@@ -2392,7 +2401,11 @@ class HomeGuardService : AccessibilityService() {
         }
         // Kids and Elders mode: an app not chosen for it (or any, once locked) goes straight back
         // to Home. The stock launcher's home activity and input switches are left to the rest below.
-        if (isActivity(pkg, cls) && pkg !in SOURCE_SWITCHERS && stockHomes[pkg]?.contains(cls) != true && KidsWatch.keepsAway(this, pkg, cls)) {
+        // Not for a window from before Home was last in front: on MiTV-MFTR0 the one of an app already
+        // sent back came 1.1 s late and ended the AirPlay video started since (issue #2120).
+        if (isActivity(pkg, cls) && pkg !in SOURCE_SWITCHERS && stockHomes[pkg]?.contains(cls) != true &&
+            !KidsWatch.homeSince(cameUpAt) && KidsWatch.keepsAway(this, pkg, cls)
+        ) {
             Log.i(TAG, "$pkg kept away by Kids mode; bringing Aerial back")
             KidsWatch.noteKeptAway(this, pkg)
             goHome()
@@ -2674,6 +2687,13 @@ class HomeGuardService : AccessibilityService() {
             .filter { it.activityInfo.packageName != packageName }
             .filter { it.priority >= 0 || it.activityInfo.name == LOW_PRIORITY_HOMES[it.activityInfo.packageName] }
             .filter { it.activityInfo.packageName !in INPUT_PLAYERS || it.activityInfo.packageName == resolved }
+            // JMGO's TV app as well, beside JMGO's own launcher: its MainActivity only passes the input
+            // on to TvActivity there (H931, MT5889, Android 11, issue #2130, the reporter's list of
+            // Homes). Without that launcher it stays one, as on S60, where nobody has looked.
+            .filter { ri ->
+                ri.activityInfo.packageName != JMGO_TV || resolved == JMGO_TV ||
+                    standard.none { it.activityInfo.packageName == JMGO_LAUNCHER }
+            }
             .filter { it.activityInfo.packageName !in NOT_LAUNCHERS }
             // A setup a firmware update puts in front of Home until it has been gone through is
             // not a launcher: kept away, it can never finish. Sony's upgrade setup after S158 /
@@ -2960,6 +2980,16 @@ class HomeGuardService : AccessibilityService() {
             (pkg == XGIMI_FRAMEWORK && cls.endsWith(".resolver.ResolverActivity")) ||
                 (pkg == "android" && cls == "com.android.internal.app.ResolverActivity")
         private const val JMGO_TV = "com.jmgo.tv"
+        private const val JMGO_LAUNCHER = "com.jmgo.launcher"
+
+        /**
+         * JMGO's pages that play an input: AmlogicTvActivity on S60 (#1348), TvActivity on the MediaTek
+         * H931. There com.jmgo.hippo stops Aerial every minute or so, and each guard started anew took
+         * the player for a launcher and pulled Aerial over the input (issue #2130).
+         */
+        internal fun isJmgoPlayer(pkg: String, cls: String): Boolean =
+            pkg == JMGO_TV && (cls.endsWith(".AmlogicTvActivity") || cls.endsWith(".TvActivity"))
+
         private const val FOREGROUND_POLL_MS = 1_000L
         private const val FOREGROUND_LOOKBACK_MS = 10_000L
         /** How far back to look for the front when no window has been seen; see frontByUsage. */
@@ -3371,8 +3401,12 @@ class HomeGuardService : AccessibilityService() {
 
         val isRunning: Boolean get() = instance != null
 
-        /** The activity last seen in front (package, class); null while unknown or the guard is not running. */
-        val frontWindow: Pair<String, String>? get() = instance?.lastWindow
+        /**
+         * The activity last seen in front (package, class), when it came up at or after [uptime]; null
+         * when none has since, or the guard is not running.
+         */
+        fun frontWindowSince(uptime: Long): Pair<String, String>? =
+            instance?.let { s -> s.lastWindow?.takeIf { s.lastWindowAt >= uptime } }
 
         /** Brings Aerial's Home to the front as Home does; false while the guard is not running. */
         fun bringAerialBack(): Boolean {

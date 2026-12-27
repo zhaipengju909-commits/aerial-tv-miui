@@ -59,6 +59,9 @@ object KidsWatch {
     /** When Aerial's Home last went out of the front (uptime). */
     private var homeLeftAt = Long.MIN_VALUE / 2
 
+    /** When Aerial's Home last came to the front (uptime). */
+    private var homeBackAt = Long.MIN_VALUE / 2
+
     /**
      * Locked and just out of Home, how long to find out what came up before going back: a casting
      * page stays (CastPages). Its window event came about 1.5 s after Home paused on MiTV-MFFU0
@@ -72,10 +75,17 @@ object KidsWatch {
     var homeInFront = false
         set(value) {
             if (field && !value) homeLeftAt = SystemClock.uptimeMillis()
+            if (!field && value) homeBackAt = SystemClock.uptimeMillis()
             field = value
             // Out to an app or back: look now rather than up to a tick later.
             if (app != null) handler.post { tick() }
         }
+
+    /**
+     * Whether Aerial's Home came to the front after [uptime] and has been left again. Not told by
+     * when it left: Home's pause can reach it later than the next app's window comes up.
+     */
+    fun homeSince(uptime: Long): Boolean = !homeInFront && homeBackAt > uptime
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -145,7 +155,7 @@ object KidsWatch {
         if (watching && watchesUsage()) keepAwayByUsage(ctx)
     }
 
-    private fun castInFront(): Boolean = HomeGuardService.frontWindow?.let { CastPages.isPage(it.first, it.second) } ?: castByUsage
+    private fun castInFront(): Boolean = HomeGuardService.frontWindowSince(homeLeftAt)?.let { CastPages.isPage(it.first, it.second) } ?: castByUsage
 
     /** Without Home Guard: usage stats last named a casting page in front. */
     private var castByUsage = false
@@ -154,16 +164,20 @@ object KidsWatch {
     /**
      * Locked with something else than Home in front: back to Home, unless a phone is casting
      * (CastPages). Right after Home paused nothing has said yet what came up, so it is looked at
-     * again shortly; usage stats, where allowed, name it before its window does.
+     * again shortly; usage stats, where allowed, name it before its window does. The last window
+     * counts only when it came up since Home paused: the one before that, an app or the screensaver
+     * Home was opened from, sent AirPlay mirroring back 0.1 s after it started (MiTV-MFFU0, 2.36,
+     * issue #2120, the reporter's log).
      */
     private fun lockedOutsideHome(ctx: Context, why: String) {
         handler.removeCallbacks(lookAgain)
-        val front = HomeGuardService.frontWindow
+        val front = HomeGuardService.frontWindowSince(homeLeftAt)
         if (front != null && CastPages.isPage(front.first, front.second)) return
-        if (front != null && front.first != ctx.packageName && !CastPages.isReceiver(front.first)) return bringBack(ctx, why)
+        // Something else is known to be in front; usage stats may already have a casting page over it.
+        val known = front != null && front.first != ctx.packageName && !CastPages.isReceiver(front.first)
         val usage = HomeGuardService.usageStatsAllowed(ctx)
         val look = if (HomeGuardService.isRunning) LOCKED_LOOK_MS else if (usage) LOCKED_LOOK_USAGE_MS else 0L
-        val waiting = SystemClock.uptimeMillis() - homeLeftAt < look
+        val waiting = !known && SystemClock.uptimeMillis() - homeLeftAt < look
         if (!usage) {
             if (waiting) handler.postDelayed(lookAgain, LOCKED_LOOK_STEP_MS) else bringBack(ctx, why)
             return
