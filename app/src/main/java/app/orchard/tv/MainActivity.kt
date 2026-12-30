@@ -87,6 +87,7 @@ import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.FrameStats
 import app.orchard.tv.system.DroidlogicTvControl
 import app.orchard.tv.system.HisiliconTpvSources
+import app.orchard.tv.system.MstarSources
 import app.orchard.tv.wallpaper.AerialFormats
 import app.orchard.tv.wallpaper.ScreensaverMode
 import app.orchard.tv.system.SystemScreensaver
@@ -104,6 +105,7 @@ import app.orchard.tv.system.HomeReopen
 import app.orchard.tv.system.LatePress
 import app.orchard.tv.system.LaunchFallback
 import app.orchard.tv.system.recentsPackage
+import app.orchard.tv.system.offFromApp
 import app.orchard.tv.system.returnsFromRecents
 import app.orchard.tv.system.settingsLaunchIntent
 import app.orchard.tv.update.SelfCompile
@@ -485,8 +487,10 @@ class MainActivity : ComponentActivity() {
                 if (realStarted) {
                     vm.screenOff = true
                     // Switched off in an app: the next evening starts at the top row, not on that
-                    // app's tile, which may be far down the grid (issue #2154).
-                    if (openedAppSinceHome) vm.homeResetPending = true
+                    // app's tile, which may be far down the grid (issue #2154). The power key may
+                    // go Home first and put the screen out after it (Hisense VIDAA_TV T963D4,
+                    // Android 11, issue #2172, the reporter's log), so a moment ago counts too.
+                    if (offFromApp(openedAppSinceHome, backFromAppAt, screenOffAt)) vm.homeResetPending = true
                 }
                 return
             }
@@ -889,10 +893,12 @@ class MainActivity : ComponentActivity() {
     /** An app (or the stock launcher) was opened from the grid and Home has not been pressed since. */
     private var openedAppSinceHome = false
         set(value) {
+            if (field && !value) backFromAppAt = SystemClock.uptimeMillis()
             field = value
             if (value) openedAppAt = SystemClock.uptimeMillis()
         }
     private var openedAppAt = Long.MIN_VALUE / 2
+    private var backFromAppAt = Long.MIN_VALUE / 2
 
     private fun restartIdleTimer() {
         vm.lastInputAt = SystemClock.uptimeMillis()
@@ -1436,6 +1442,7 @@ class MainActivity : ComponentActivity() {
     private fun open(intent: Intent) {
         FilmAfterInput.noteOpened(this, intent)
         if (HisiliconTpvSources.open(this, intent)) return
+        if (MstarSources.open(this, intent)) return
         if (intent.hasExtra("inputSrc")) allowInputThroughHome(intent)
         // Older Konka: the input first, then its page, which only shows what is on (issue #710).
         if (KonkaSources.needsSwitch(intent)) {

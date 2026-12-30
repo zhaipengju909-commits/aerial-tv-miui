@@ -1018,7 +1018,11 @@ class HomeGuardService : AccessibilityService() {
         // ADB stayed off after every wake until switched on by hand (2026-12-04); every standby
         // stops Aerial there, so how the guard's state went wrong was lost with the process.
         val awakeFor = systemAwakeFor()?.let { minOf(it, own) } ?: own
-        if (GuardSetup.adbSwitchedOffInUse(this, awakeFor, lastWindow?.first)) return@Runnable
+        // Nor with Aerial's Home in front all along: no settings page was open to switch it off in.
+        // Xiaomi MiTV-ASTP0 (Android 9, 2.38) switched it off 2 min after a wake, on Home, and
+        // keep_adb ended (issue #2167, the reporter's keep_adb_ended).
+        val onHome = aerialResumed && SystemClock.uptimeMillis() - aerialResumedAt > ADB_DECIDE_DELAY_MS + ADB_LEFT_SETTINGS_MS
+        if (!onHome && GuardSetup.adbSwitchedOffInUse(this, awakeFor, lastWindow?.first)) return@Runnable
         GuardSetup.ensureAdb(this)
     }
 
@@ -2908,6 +2912,9 @@ class HomeGuardService : AccessibilityService() {
         private const val WAKE_WINDOW_MS = 15_000L
         /** How long after ADB is switched off to decide whose doing it was; see adbCheck. */
         private const val ADB_DECIDE_DELAY_MS = 2_000L
+
+        /** Home in front this long before ADB went off: not switched off on the way out of settings. */
+        private const val ADB_LEFT_SETTINGS_MS = 3_000L
         /** How far back systemAwakeFor looks for the screen going on or off. */
         private const val SCREEN_EVENT_LOOKBACK_MS = 10 * 60_000L
         // UsageEvents.Event.SCREEN_INTERACTIVE / SCREEN_NON_INTERACTIVE, Android 9.
@@ -3687,20 +3694,43 @@ class HomeGuardService : AccessibilityService() {
          * is Home and never closes its own Home, so unless an app comes up meanwhile (opened from
          * the task centre), it is brought back. On MiTV-MFTR0 (Android 14) the same clear kills the
          * process instead, and the revived guard brings Aerial back 0.6 s later (2026-12-08).
+         *
+         * Android also drops Aerial's task by itself, as it is kept out of the recent apps: an app
+         * whose start screen opens its main one in a task of its own pushes it out
+         * ("recent-task-trimmed"). Jellyfin on MiTV-MFTR0 (Android 14, issue #2178) was then
+         * covered 2 s after it opened, being in front before the removal and not after it.
          */
         fun onAerialHomeRemoved() {
             val s = instance ?: return
-            val before = s.lastWindow
+            val at = SystemClock.uptimeMillis()
             s.handler.postDelayed({
                 if (aerialResumed || s.screenOff || SystemClock.uptimeMillis() < allowStockUntil) return@postDelayed
                 val now = s.lastWindow
-                // An app came up since, or the last window is one: the usual checks have it.
-                if (now != before && now != null && now.first != s.packageName && now.first !in s.stockHomes &&
-                    now.first !in TASK_CENTRE_PACKAGES) return@postDelayed
+                val usage = if (usageStatsAllowed(s)) s.usageFront(UNKNOWN_FRONT_LOOKBACK_MS) else null
+                if (appStillInFront(now?.first, at - s.lastWindowAt, usage, s.packageName, s.stockHomes.keys)) {
+                    DiagLog.i("guard: Aerial's Home was closed from outside with ${usage?.pkg ?: now?.first} in front; leaving it there")
+                    return@postDelayed
+                }
                 DiagLog.i("guard: Aerial's Home was closed from outside (window ${now?.first}); bringing Aerial back")
                 s.goHome()
             }, HOME_REMOVED_MS)
         }
+
+        /**
+         * Whether an app is in front with Aerial's Home gone. Usage stats say so where they can be
+         * read. Without them it is the last window seen ([last]), where that came up at most
+         * [APP_JUST_OPENED_MS] before the removal ([lastFor]) or since: an app opened longer ago may
+         * be gone with Aerial, cleared in the task centre, which brings up no window change (#1946).
+         */
+        internal fun appStillInFront(
+            last: String?, lastFor: Long, usage: UsageFront.Front?, own: String, stockHomes: Set<String>,
+        ): Boolean {
+            fun isApp(pkg: String) = pkg != own && pkg !in stockHomes && pkg !in TASK_CENTRE_PACKAGES
+            if (usage != null) return !usage.closed && isApp(usage.pkg)
+            return last != null && isApp(last) && lastFor < APP_JUST_OPENED_MS
+        }
+
+        private const val APP_JUST_OPENED_MS = 5_000L
 
         /** How long after Aerial's Home was closed from outside to look; see onAerialHomeRemoved. */
         private const val HOME_REMOVED_MS = 800L

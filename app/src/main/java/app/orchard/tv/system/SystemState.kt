@@ -658,6 +658,7 @@ object SystemProbe {
 
     fun startSettingsIntent(context: Context, intent: Intent) {
         if (HisiliconTpvSources.open(context, intent)) return
+        if (MstarSources.open(context, intent)) return
         if (DroidlogicTvControl.openHaier(context, intent)) return
         if (HisenseSources.open(context, intent)) return
         if (intent.component == ChanghongSettings.component) {
@@ -1173,7 +1174,8 @@ object SystemProbe {
         .ifEmpty { tclSources(context) }
         .ifEmpty { whaleySources(context) }
         .ifEmpty { dangbeiHuanglongSources(context) }
-        .ifEmpty { skyworthSources(context) } + listOfNotNull(usbSource(context))
+        .ifEmpty { skyworthSources(context) }
+        .ifEmpty { MstarSources.load(context) } + listOfNotNull(usbSource(context))
 
     /**
      * The TV's own player for USB drives, offered as one more input: owners switch the TV on to
