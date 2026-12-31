@@ -2,6 +2,7 @@ package app.orchard.tv.wallpaper
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,7 +25,7 @@ class DailyIndexTest {
     private fun refresh(selected: String?, vararg days: String): JSONArray {
         val recent = JSONArray()
         for (day in days) {
-            photo(day).writeText(day)
+            photo(day).writeBytes(fakeJpeg(day))
             recent.put(JSONObject().put("date", day).put("title", "Title $day")
                 .put("caption", "Caption $day").put("start", day + "1600"))
         }
@@ -34,11 +35,12 @@ class DailyIndexTest {
 
     @Test fun selectedPhotoOutlivesTheFeedUntilAnotherIsChosen() {
         val first = refresh(null, "20261102", "20261101")
+        val original = photo("20261101").readBytes()
         val second = refresh("daily:20261101", "20261110", "20261109")
         assertEquals(3, second.length())
         assertEquals("20261110", second.getJSONObject(0).getString("date"))
         assertEquals(first.getJSONObject(1).toString(), second.getJSONObject(2).toString())
-        assertEquals("20261101", photo("20261101").readText())
+        assertArrayEquals(original, photo("20261101").readBytes())
         assertFalse(photo("20261102").exists())
 
         val third = refresh("daily:20261101", "20261111", "20261110")
@@ -71,6 +73,28 @@ class DailyIndexTest {
         assertTrue(writeDailyIndex(root, sameFeed, "daily:latest"))
         assertFalse(photo("20261101").exists())
         assertFalse(writeDailyIndex(root, sameFeed, "daily:latest"))
+    }
+
+    @Test fun incompleteOlderPhotoRequiresAnotherRefresh() {
+        val feed = refresh(null, "20261103", "20261102", "20261101")
+        assertTrue(hasCompleteDailyPhotos(root, feed))
+
+        val bytes = photo("20261102").readBytes()
+        photo("20261102").writeBytes(bytes.copyOf(20))
+        assertTrue(isCompleteDailyJpeg(photo("20261103")))
+        assertFalse(hasCompleteDailyPhotos(root, feed))
+
+        assertTrue(cacheDailyJpeg(photo("20261102")) { it.writeBytes(bytes) })
+        assertTrue(hasCompleteDailyPhotos(root, feed))
+
+        assertTrue(photo("20261101").delete())
+        assertFalse(hasCompleteDailyPhotos(root, feed))
+    }
+
+    @Test fun leftoverOfAnInterruptedDownloadIsDeleted() {
+        File(root, "20261031.jpg$DAILY_PART").writeText("half")
+        refresh(null, "20261102", "20261101")
+        assertEquals(listOf("20261101.jpg", "20261102.jpg", "index.json"), root.list()!!.sorted())
     }
 
     @Test fun staleIndexCannotBreakANewRefresh() {

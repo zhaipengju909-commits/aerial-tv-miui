@@ -206,7 +206,7 @@ object Wallpapers {
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             Triple(o.getString("date"), o.getString("title"), o.getString("caption"))
-        }.filter { File(dailyDir, it.first + ".jpg").exists() }
+        }.filter { isCompleteDailyJpeg(File(dailyDir, it.first + ".jpg")) }
     }.getOrDefault(emptyList())
 
     /**
@@ -217,6 +217,7 @@ object Wallpapers {
      */
     fun hasTodaysDaily(): Boolean = runCatching {
         val arr = JSONArray(File(dailyDir, "index.json").readText())
+        if (!hasCompleteDailyPhotos(dailyDir, arr)) return@runCatching false
         val fmt = SimpleDateFormat("yyyyMMddHHmm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC"); isLenient = false }
         val newest = (0 until arr.length()).mapNotNull { i ->
             arr.getJSONObject(i).optString("start").takeIf { it.length == 12 }?.let { runCatching { fmt.parse(it)?.time }.getOrNull() }
@@ -241,7 +242,7 @@ object Wallpapers {
             val before = marketFile.takeIf { it.exists() }?.readText() ?: market
             val json = JSONObject(bing("/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=$market"))
             if (before != market) dailyDir.listFiles { f -> f.name.endsWith(".jpg") }?.forEach { it.delete() }
-            marketFile.writeText(market)
+            replaceDailyFile(marketFile) { it.writeText(market) }
             val images = json.getJSONArray("images")
             val index = JSONArray()
             var added = false
@@ -249,17 +250,20 @@ object Wallpapers {
                 val img = images.getJSONObject(i)
                 val date = img.getString("startdate")
                 val file = File(dailyDir, "$date.jpg")
-                if (!file.exists()) {
+                val fetched = cacheDailyJpeg(file) { tmp ->
                     val path = if (Ui.screenW > 1920) img.getString("urlbase") + "_UHD.jpg" else img.getString("url")
-                    val tmp = File(file.path + ".part")
                     val c = open("https://cn.bing.com$path")
                     try {
+                        if (c.responseCode != 200) error("daily photo HTTP ${c.responseCode}")
                         c.inputStream.use { input -> FileOutputStream(tmp).use { input.copyTo(it) } }
-                        if (tmp.renameTo(file)) added = true
                     } finally {
                         c.disconnect()
-                        if (tmp.exists()) tmp.delete()
                     }
+                }
+                if (fetched) {
+                    added = true
+                    // A damaged one may have left a thumbnail of its upper half.
+                    synchronized(thumbs) { thumbs.remove("daily:$date") }
                 }
                 val copyright = img.optString("copyright")
                 val title = img.optString("title").ifBlank { copyright.substringBefore(" (").ifBlank { date } }

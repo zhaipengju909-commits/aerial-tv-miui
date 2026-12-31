@@ -19,8 +19,8 @@ android {
         // Android 4.0.
         minSdk = 14
         targetSdk = 34
-        versionCode = 60
-        versionName = "1.58"
+        versionCode = 61
+        versionName = "1.59"
     }
 
     // Signed with the same key as Aerial (see app/build.gradle.kts and docs/HANDOFF.md).
@@ -90,6 +90,7 @@ val copySources by tasks.registering(Copy::class) {
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/CustomIcons.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/ScreensaverVideos.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DailyIndex.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DailyPhotoCache.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/PhotoUpload.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/MitvPanel.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/JamdeoBinder.kt"))
